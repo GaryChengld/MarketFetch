@@ -223,7 +223,7 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["params"]["symbols"], "QQQ,TQQQ")
         self.assertEqual(self.bars("1Min", "2024-01-03", "TQQQ")[0]["c"], 10)
 
-    def test_yearly_gaps_merge_and_force_empty_removal(self):
+    def test_yearly_gaps_merge_and_empty_force_preserves_file(self):
         start = raw("2024-01-02T05:00:00Z")
         gap = raw("2024-01-03T05:00:00Z")
         end = raw("2024-01-04T05:00:00Z")
@@ -233,13 +233,111 @@ class DownloadTests(unittest.TestCase):
         count, get = self.download("2024-01-02", "2024-01-04", "1Day", [reply({"QQQ": [gap]})])
         self.assertEqual(count["covered"], 2)
         self.assertTrue(get.call_args.kwargs["params"]["start"].startswith("2024-01-03"))
+        partition = self.partition("1Day", "2024-01-02")
         self.assertEqual(len(self.bars("1Day", "2024-01-02")), 3)
+        original = partition.path.read_bytes()
         count, _ = self.download("2024-01-03", "2024-01-03", "1Day", [reply()], force=True)
-        self.assertEqual(count["updated"], 1)
-        self.assertEqual([bar["t"] for bar in self.bars("1Day", "2024-01-02")], ["2024-01-02", "2024-01-04"])
+        self.assertEqual(count["failed"], 1)
+        self.assertEqual(count["empty"], 0)
+        self.assertEqual(partition.path.read_bytes(), original)
+        partition.load()
+        self.assertEqual(partition.coverage, {"2024-01-02": "bars", "2024-01-04": "bars"})
         count, _ = self.download("2024-01-02", "2024-01-04", "1Day", [reply()], force=True)
-        self.assertEqual(count["removed"], 1)
-        self.assertFalse(self.partition("1Day", "2024-01-02").path.exists())
+        self.assertEqual(count["failed"], 3)
+        self.assertEqual(count["removed"], 0)
+        self.assertEqual(partition.path.read_bytes(), original)
+        count, get = self.download("2024-01-02", "2024-01-04", "1Day", [reply({"QQQ": [start, gap, end]})])
+        get.assert_called_once()
+        self.assertEqual(count["duplicates"], 3)
+
+    def test_incremental_empty_with_existing_bars_and_untrusted_coverage(self):
+        date_value = "2024-01-02"
+        bar = raw("2024-01-02T05:00:00Z")
+        self.download(date_value, date_value, "1Day", [reply({"QQQ": [bar]})])
+        partition = self.partition("1Day", date_value)
+        original = partition.path.read_bytes()
+        for scenario in ("missing", "wrong checksum", "legacy empty with stored bars"):
+            with self.subTest(scenario=scenario):
+                if scenario == "missing":
+                    partition.state_path.unlink()
+                else:
+                    checksum = "stale" if scenario == "wrong checksum" else tool.digest(original)
+                    partition.state_path.write_bytes(tool.encoded({
+                        "version": 1, "sha256": checksum, "days": {date_value: "empty"},
+                    }))
+                count, get = self.download(date_value, date_value, "1Day", [reply()])
+                get.assert_called_once()
+                self.assertEqual(count["failed"], 1)
+                self.assertEqual(count["empty"], 0)
+                self.assertEqual(partition.path.read_bytes(), original)
+                state = tool.json.loads(partition.state_path.read_bytes())
+                self.assertEqual(state["sha256"], tool.digest(original))
+                self.assertNotIn(date_value, state["days"])
+        count, get = self.download(date_value, date_value, "1Day", [reply({"QQQ": [bar]})])
+        get.assert_called_once()
+        self.assertEqual(count["duplicates"], 1)
+        partition.load()
+        self.assertEqual(partition.coverage, {date_value: "bars"})
+
+    def test_daily_empty_force_reports_incomplete_and_can_retry(self):
+        date_value = "2024-01-02"
+        bar = raw("2024-01-02T14:30:00Z")
+        self.download(date_value, date_value, "1Min", [reply({"QQQ": [bar]})])
+        partition = self.partition("1Min", date_value)
+        original = partition.path.read_bytes()
+        config = tool.Config(self.root, "test-key", "test-secret")
+        argv = ["--symbols", "QQQ", "--start", date_value, "--end", date_value, "--force"]
+        with patch.object(tool, "load_config", return_value=config), patch.object(tool.requests, "Session") as factory, \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            factory.return_value.__enter__.return_value.get.return_value = reply()
+            self.assertEqual(tool.main(argv), 1)
+        self.assertIn("Status: incomplete", stdout.getvalue())
+        self.assertIn("Unexpected empty response for QQQ on 2024-01-02", stderr.getvalue())
+        self.assertEqual(partition.path.read_bytes(), original)
+        partition.load()
+        self.assertNotIn(date_value, partition.coverage)
+        count, get = self.download(date_value, date_value, "1Min", [reply({"QQQ": [bar]})])
+        get.assert_called_once()
+        self.assertEqual(count["failed"], 0)
+
+    def test_mixed_force_refresh_replaces_only_nonempty_dates(self):
+        first, last, empty_date = "2024-01-02", "2024-01-04", "2024-01-05"
+        second = "2024-01-03"
+        bars = {label: raw(f"{label}T05:00:00Z") for label in (first, second, last)}
+        self.download(first, last, "1Day", [reply({"QQQ": list(bars.values())})])
+
+        revised = bars[last] | {"c": 11}
+        count, _ = self.download(second, empty_date, "1Day", [reply({"QQQ": [revised]})], force=True)
+        self.assertEqual(count["updated"], 1)
+        self.assertEqual(count["failed"], 1)
+        self.assertEqual(count["empty"], 1)
+        persisted = self.bars("1Day", first)
+        self.assertEqual([bar["t"] for bar in persisted], [first, second, last])
+        self.assertEqual([bar["c"] for bar in persisted], [bars[first]["c"], bars[second]["c"], 11])
+        partition = self.partition("1Day", first)
+        partition.load()
+        self.assertEqual(partition.coverage, {first: "bars", last: "bars", empty_date: "empty"})
+
+        count, get = self.download(first, empty_date, "1Day", [reply({"QQQ": [bars[second]]})])
+        get.assert_called_once()
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["start"], "2024-01-03T05:00:00+00:00")
+        self.assertEqual(params["end"], "2024-01-04T04:59:59.999999+00:00")
+        self.assertEqual(count["covered"], 3)
+        self.assertEqual(count["failed"], 0)
+
+    def test_empty_force_preserves_weekly_bar_by_its_native_label(self):
+        label, week_end = "2024-01-01", "2024-01-07"
+        bar = raw("2024-01-01T05:00:00Z")
+        self.download(label, week_end, "1Week", [reply({"QQQ": [bar]})])
+        count, _ = self.download(label, week_end, "1Week", [reply()], force=True)
+        self.assertEqual(count["failed"], 1)
+        self.assertEqual(count["empty"], 6)
+        self.assertEqual(self.bars("1Week", label)[0]["t"], label)
+        count, get = self.download(label, week_end, "1Week", [reply({"QQQ": [bar]})])
+        get.assert_called_once()
+        self.assertEqual(count["covered"], 6)
+        self.assertEqual(count["duplicates"], 1)
 
     def test_week_month_year_boundaries_and_date_selection(self):
         self.download("2024-12-31", "2025-01-03", "1Week", [
@@ -325,6 +423,40 @@ class DownloadTests(unittest.TestCase):
         counts, get = self.download("2024-01-02", "2024-01-02", "1Day")
         get.assert_not_called()
         self.assertEqual(counts["covered"], 1)
+
+    def test_interrupted_mixed_refresh_cannot_reuse_stale_coverage(self):
+        first, last = "2024-01-02", "2024-01-03"
+        old = raw(f"{first}T05:00:00Z")
+        other = raw(f"{last}T05:00:00Z")
+        revised = other | {"c": 11}
+        self.download(first, last, "1Day", [reply({"QQQ": [old, other]})])
+        partition = self.partition("1Day", first)
+        original_state = partition.state_path.read_bytes()
+        atomic_write = tool.atomic_write
+
+        def interrupt_coverage(target, contents):
+            if target == partition.state_path:
+                raise OSError("interrupted before publishing coverage")
+            atomic_write(target, contents)
+
+        with patch.object(tool, "atomic_write", side_effect=interrupt_coverage):
+            count, _ = self.download(first, last, "1Day", [reply({"QQQ": [revised]})], force=True)
+        self.assertEqual(count["failed"], 2)
+        self.assertEqual(partition.state_path.read_bytes(), original_state)
+        self.assertEqual([bar["c"] for bar in self.bars("1Day", first)], [old["c"], 11])
+        partition.load()
+        self.assertEqual(partition.coverage, {})
+
+        count, get = self.download(first, last, "1Day", [reply({"QQQ": [revised]})])
+        get.assert_called_once()
+        self.assertEqual(count["failed"], 1)
+        self.assertEqual(count["covered"], 0)
+        partition.load()
+        self.assertEqual(partition.coverage, {last: "bars"})
+        count, get = self.download(first, last, "1Day", [reply({"QQQ": [old]})])
+        get.assert_called_once()
+        self.assertEqual(count["failed"], 0)
+        self.assertEqual(count["covered"], 1)
 
     def test_daily_corruption_can_be_retrieved_and_yearly_corruption_is_preserved(self):
         for frame in ("1Min", "1Day"):

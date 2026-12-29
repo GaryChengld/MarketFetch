@@ -11,7 +11,7 @@ MarketFetch acquires financial market data and stores it for downstream use. Its
 
 ## Current Status
 
-The first standalone historical market data downloader is implemented, has passed 21 automated tests, and completed a verified run on the configured data share. Usage is documented in its dedicated README. The root `CLAUDE.md` imports `AGENTS.md` for Claude Code.
+The first standalone historical market data downloader has completed a verified run on the configured data share. Targeted review corrections now preserve stored data on unexpected empty results and keep affected dates eligible for retry. Usage is documented in its dedicated README. The root `CLAUDE.md` imports `AGENTS.md` for Claude Code.
 
 ## Pending Tasks
 
@@ -24,5 +24,5 @@ The first standalone historical market data downloader is implemented, has passe
 
 ## Latest Session Handoff
 
-- Completed the requested five-day historical download. Read-back validation confirmed 10,695 bars in 12 files and three symbol-dates with no returned bars.
-- Re-ran the full suite before committing the downloader. All 21 tests passed.
+- Corrected empty-response handling and coverage validation, retained safe recovery after interrupted publication, and clarified provider-native session semantics in the tool guide.
+- Passed all 26 automated tests using synthetic data and temporary directories, including a rerun before the commit. Production data was untouched.

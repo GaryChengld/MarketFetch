@@ -383,8 +383,9 @@ class Partition:
             if (isinstance(state, dict) and state.get("version") == 1
                     and "sha256" in state and state["sha256"] == digest(self.data)
                     and isinstance(state.get("days"), dict)):
+                stored_labels = {stored_day(bar, self.frame, self.key).isoformat() for bar in self.existing}
                 self.coverage = {day: status for day, status in state["days"].items()
-                                 if status in ("bars", "empty")}
+                                 if status == ("bars" if day in stored_labels else "empty")}
             else:
                 print(f"  Coverage does not match {self.path.name}; will query requested dates again.")
         except FileNotFoundError:
@@ -393,8 +394,12 @@ class Partition:
             print(f"  Invalid coverage for {self.path.name}; will query requested dates again.")
 
     def publish(self, days, incoming, force):
+        incoming_days = {stored_day(bar, self.frame, self.key) for bar in incoming}
+        existing_days = {stored_day(bar, self.frame, self.key) for bar in self.existing}
+        unresolved = (days & existing_days) - incoming_days
+        replace_days = incoming_days if force else set()
         merged = {bar["t"]: bar for bar in self.existing
-                  if not force or stored_day(bar, self.frame, self.key) not in days}
+                  if stored_day(bar, self.frame, self.key) not in replace_days}
         duplicates = 0
         for bar in incoming:
             stamp = bar["t"]
@@ -417,10 +422,13 @@ class Partition:
             new_data = encoded(bars)
             atomic_write(self.path, new_data)
             action = "created" if self.data is None else "updated"
-        nonempty = {stored_day(bar, self.frame, self.key) for bar in incoming}
-        coverage = self.coverage | {day.isoformat(): "bars" if day in nonempty else "empty" for day in sorted(days)}
+        stored_days = {stored_day(bar, self.frame, self.key) for bar in bars}
+        completed = days - unresolved
+        unresolved_labels = {day.isoformat() for day in unresolved}
+        coverage = {label: status for label, status in self.coverage.items() if label not in unresolved_labels}
+        coverage.update({day.isoformat(): "bars" if day in stored_days else "empty" for day in sorted(completed)})
         atomic_write(self.state_path, encoded({"version": 1, "sha256": digest(new_data), "days": coverage}))
-        return action, duplicates, len(days - nonempty)
+        return action, duplicates, len(completed - stored_days), unresolved
 
 
 def output_partition(root, feed, frame, symbol, day):
@@ -495,7 +503,7 @@ def publish_batch(root, symbol, partitions, results, force, counts):
     for partition, selected in partitions:
         incoming = [bar for day in sorted(selected) for _, bar in results.get(day, {}).values()]
         try:
-            action, duplicates, empty = partition.publish(selected, incoming, force)
+            action, duplicates, empty, unresolved = partition.publish(selected, incoming, force)
         except (DownloadError, OSError) as error:
             reason = str(error) if isinstance(error, DownloadError) else type(error).__name__
             counts["failed"] += len(selected)
@@ -503,6 +511,11 @@ def publish_batch(root, symbol, partitions, results, force, counts):
             continue
         counts["duplicates"] += duplicates
         counts["empty"] += empty
+        counts["failed"] += len(unresolved)
+        if unresolved:
+            labels = ", ".join(day.isoformat() for day in sorted(unresolved))
+            print(f"  Unexpected empty response for {symbol} on {labels} ET. "
+                  "Kept existing bars and left these dates eligible for retry.", file=sys.stderr)
         if action != "unchanged":
             counts[action] += 1
             print(f"  {action.capitalize()} {partition.path.relative_to(root)}")
