@@ -1,8 +1,8 @@
 # MarketFetch
 
-**A lightweight, provider-agnostic market data acquisition service.**
+**A lightweight, provider-agnostic command-line tool for market data acquisition.**
 
-MarketFetch is an independent project for retrieving and storing raw financial market data from multiple external providers, such as [Alpaca](https://alpaca.markets/). Its responsibility is deliberately narrow: **fetch data and preserve it for downstream consumers**.
+MarketFetch is an independent project for retrieving and storing raw financial market data from multiple external providers, such as [Alpaca](https://alpaca.markets/). Its responsibility is deliberately narrow: **fetch data and preserve it for downstream consumers**. MarketFetch runs locally from the command line and exits when the requested acquisition completes. It requires no application server, web application, REST API, container deployment, or continuously running background service.
 
 > **Project status:** Early development. The capabilities below describe the intended scope, not features that are already implemented.
 
@@ -15,7 +15,7 @@ MarketFetch is an independent project for retrieving and storing raw financial m
 - Store retrieved data so other applications can access it without repeatedly calling external providers.
 - Keep provider-specific acquisition logic separate from downstream applications.
 
-Live market data subscriptions may be considered in a future phase.
+Downloads are initiated explicitly through the CLI. Repeated downloads can optionally be triggered by external scripts or operating-system schedulers.
 
 ## Scope
 
@@ -24,8 +24,8 @@ Live market data subscriptions may be considered in a future phase.
 | Provider API integrations | Technical indicators and signals |
 | Historical data retrieval | Data cleaning, enrichment, or transformation |
 | Incremental downloads | Quantitative analysis or strategy evaluation |
-| Request scheduling and retry handling | Backtesting and trade execution |
-| Raw data persistence | Trading dashboards and reporting |
+| Command-line execution and retry handling | Backtesting and trade execution |
+| Raw data persistence | Web applications, REST APIs, dashboards, and reporting |
 | Acquisition status and operational logging | Investment recommendations |
 
 **Raw-data principle:** MarketFetch aims to retain provider-delivered market data without applying analytical or business transformations. Any minimal metadata needed to identify the source, retrieval time, symbol, or request may be stored separately.
@@ -40,10 +40,10 @@ Live market data subscriptions may be considered in a future phase.
        Provider Integrations
                 |
                 v
-        MarketFetch Service
+        MarketFetch CLI    
        - Historical retrieval
        - Incremental fetching
-       - Scheduling and retries
+       - Retry handling        
                 |
                 v
           Raw Data Storage
@@ -64,13 +64,21 @@ MarketFetch is intended to be usable independently of [TradeEvo](https://github.
 - [ ] Implement incremental retrieval and download progress tracking.
 - [ ] Add rate-limit handling, retry policies, and operational logging.
 - [ ] Introduce additional data providers.
-- [ ] Evaluate real-time market data subscription support.
+- [ ] Document CLI commands and configuration examples.
 
-The implementation language, deployment model, supported asset classes, storage formats, and public interfaces are not yet finalized.
+The implementation language, supported asset classes, storage formats, and exact CLI syntax are not yet finalized. No server deployment is required.
 
 ## Getting started
 
-MarketFetch is not yet available for installation or execution. Setup instructions, configuration examples, and usage documentation will be added as the implementation takes shape.
+MarketFetch is not yet available for execution. Local setup instructions and CLI usage documentation will be added as the implementation takes shape.
+
+The following is an illustrative command only; the final CLI syntax may differ:
+
+```bash
+marketfetch download --provider alpaca --symbols SPY,QQQ --timeframe 1m --start 2026-01-01 --end 2026-01-31 --output ./data
+```
+
+The tool is intended to run on demand from a terminal or script, retrieve the requested data, save it locally or to a configured storage path, and exit with an appropriate status code.
 
 ## Data provider credentials
 
