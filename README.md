@@ -4,7 +4,7 @@
 
 MarketFetch is an independent project for retrieving and storing raw financial market data from multiple external providers, such as [Alpaca](https://alpaca.markets/). Its responsibility is deliberately narrow: **fetch data and preserve it for downstream consumers**. MarketFetch runs locally from the command line and exits when the requested acquisition completes. It requires no application server, web application, REST API, container deployment, or continuously running background service.
 
-> **Project status:** Early development. The capabilities below describe the intended scope, not features that are already implemented.
+> **Project status:** The Alpaca historical stock and ETF bar downloader is available. Other acquisition tools are planned.
 
 ## Goals
 
@@ -57,20 +57,14 @@ MarketFetch is intended to be usable independently of [TradeEvo](https://github.
 
 ## Planned development
 
-- [ ] Identify required datasets and define the corresponding downloader commands or scripts.
-- [ ] Implement an Alpaca market data integration.
-- [ ] Add historical data download support.
-- [ ] Add configurable raw data persistence.
-- [ ] Implement incremental retrieval and download progress tracking.
-- [ ] Add rate-limit handling, retry policies, and operational logging.
+- [x] Implement the first dataset-specific command for Alpaca historical stock and ETF bars.
+- [x] Add configurable local persistence and incremental downloads for Alpaca stock bars.
+- [x] Add rate-limit handling, retries, console summaries, and usage documentation for the downloader.
 - [ ] Introduce additional data providers.
-- [ ] Document CLI commands and configuration examples.
-
-The implementation language, supported asset classes, storage formats, and exact CLI syntax are not yet finalized. No server deployment is required.
 
 ## Getting started
 
-MarketFetch is not yet available for execution. Local setup instructions and CLI usage documentation will be added as the implementation takes shape.
+The standalone [Alpaca historical stock bar downloader](alpaca/README.md) downloads raw historical bars for US stocks and ETFs and stores them as local JSON files. Its dedicated guide covers installation, configuration, usage, and tests.
 
 Different datasets may use different commands or scripts. There is no requirement for a single executable, shared command syntax, or common provider abstraction. Exact commands and arguments will be documented individually as each downloader is implemented.
 

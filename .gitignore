@@ -2,3 +2,19 @@
 .env
 .env.*
 !.env.example
+
+# Local downloads and downloader state
+/data/
+**/sip/*/*/[0-9][0-9][0-9][0-9].json
+**/iex/*/*/[0-9][0-9][0-9][0-9].json
+**/sip/*/*/[0-9][0-9][0-9][0-9]/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json
+**/iex/*/*/[0-9][0-9][0-9][0-9]/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json
+*.coverage.json
+.marketfetch.lock
+.marketfetch-*.tmp
+
+# Local Python files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/

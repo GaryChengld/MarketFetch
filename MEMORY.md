@@ -11,20 +11,18 @@ MarketFetch acquires financial market data and stores it for downstream use. Its
 
 ## Current Status
 
-The repository contains a README, `.env.example`, `.gitignore`, and project memory. The root `CLAUDE.md` imports `AGENTS.md` for Claude Code. No acquisition tools are implemented.
+The first standalone historical market data downloader is implemented, has passed 21 automated tests, and completed a verified run on the configured data share. Usage is documented in its dedicated README. The root `CLAUDE.md` imports `AGENTS.md` for Claude Code.
 
 ## Pending Tasks
 
-- Identify the first dataset and define the corresponding download command when assigned.
-- Implement, document, and verify the first downloader in a subsequent task.
+- No pending implementation tasks.
 
 ## Open Issues
 
-- The first dataset has yet to be selected.
 - The README records that a repository license has yet to be selected.
+- The workspace sandbox cannot see the configured data share. The authorized run and verification used access outside the sandbox.
 
 ## Latest Session Handoff
 
-- Added the Claude Code project instructions file with an import of `AGENTS.md`.
-- Verified the import syntax against the Claude Code documentation and confirmed the target exists in the repository root.
-- Acquisition work remains pending. On the next assignment, confirm the first dataset and CLI requirements.
+- Completed the requested five-day historical download. Read-back validation confirmed 10,695 bars in 12 files and three symbol-dates with no returned bars.
+- Re-ran the full suite before committing the downloader. All 21 tests passed.
