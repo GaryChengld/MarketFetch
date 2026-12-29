@@ -76,6 +76,24 @@ Different datasets may use different commands or scripts. There is no requiremen
 
 Each downloader is intended to run on demand from a terminal or script, retrieve the requested data, save it locally or to a configured storage path, and exit with an appropriate status code.
 
+## Environment configuration
+
+All API keys, API secrets, and configurable local directory paths must be defined in a `.env` file at the repository root. Each downloader reads its required settings from this file; credentials and environment-specific directory paths must not be hardcoded in source code.
+
+Copy the tracked `.env.example` template to `.env` and fill in the required values locally. For example:
+
+```bash
+cp .env.example .env
+```
+
+On Windows PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+The real `.env` file must never be committed or uploaded to GitHub. `.gitignore` excludes local environment files while allowing `.env.example` to be tracked. The example file must contain only placeholders and non-sensitive example paths. Add new configuration variables to the template as downloaders are introduced.
+
 ## Data provider credentials
 
 External providers may require API credentials and impose usage, licensing, rate-limit, and redistribution restrictions. Credentials must not be committed to the repository. Users are responsible for complying with each provider's terms and applicable market data agreements.
