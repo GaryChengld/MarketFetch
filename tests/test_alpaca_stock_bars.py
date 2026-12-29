@@ -178,6 +178,220 @@ class DownloadTests(unittest.TestCase):
     def bars(self, frame, date_value, symbol="QQQ"):
         return tool.json.loads(self.partition(frame, date_value, symbol).path.read_bytes(), use_decimal=True)
 
+    def coverage(self, frame, date_value, symbol="QQQ"):
+        return tool.json.loads(self.partition(frame, date_value, symbol).state_path.read_bytes())
+
+    def test_minute_index_is_loaded_once_and_written_per_batch(self):
+        first, last = "2024-01-02", "2024-01-16"
+        partition = self.partition("1Min", first)
+        other = self.partition("1Min", last)
+        atomic_write = tool.atomic_write
+        publications = []
+
+        def check_publication(target, contents):
+            if target == partition.state_path:
+                days = tool.json.loads(contents)["days"]
+                for label, entry in days.items():
+                    if entry["status"] == "bars":
+                        data = (target.parent / f"{label}.json").read_bytes()
+                        self.assertEqual(entry["sha256"], tool.digest(data))
+                publications.append(days)
+            atomic_write(target, contents)
+
+        with patch.object(tool.MinuteCoverage, "read", wraps=tool.MinuteCoverage.read) as load, \
+                patch.object(tool, "atomic_write", side_effect=check_publication):
+            counts, get = self.download(first, last, "1Min", [
+                reply({"QQQ": [raw(f"{first}T14:30:00Z")]}), reply({"QQQ": [raw(f"{last}T14:30:00Z")]}),
+            ])
+        load.assert_called_once_with(partition.state_path)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(counts["created"], 2)
+        self.assertEqual(counts["empty"], 13)
+        self.assertEqual(other.state_path, partition.state_path)
+        self.assertEqual(partition.state_path.name, "coverage.json")
+        self.assertEqual(len(publications), 2)
+        self.assertNotIn(last, publications[0])
+        self.assertEqual(len(publications[1]), 15)
+        self.assertEqual(publications[1]["2024-01-03"], {"status": "empty", "sha256": None})
+        self.assertFalse(self.partition("1Min", "2024-01-03").path.exists())
+        self.assertFalse(list(partition.path.parent.glob("*.coverage.json")))
+        count, get = self.download(first, last, "1Min")
+        self.assertEqual(count["covered"], 15)
+        get.assert_not_called()
+
+    def test_minute_coverage_isolated_by_year_symbol_feed_and_timeframe(self):
+        first, last = "2024-12-31", "2025-01-01"
+        for feed, frame in (("sip", "1Min"), ("iex", "1Min"), ("sip", "5Min")):
+            self.feed = feed
+            counts, _ = self.download(first, last, frame, [reply(), reply()], symbols=("QQQ", "TQQQ"))
+            self.assertEqual(counts["empty"], 4)
+            for symbol in ("QQQ", "TQQQ"):
+                for label in (first, last):
+                    self.assertEqual(self.coverage(frame, label, symbol), {
+                        "version": 1, "days": {label: {"status": "empty", "sha256": None}},
+                    })
+        self.assertEqual(len(list(self.root.rglob("coverage.json"))), 12)
+        counts, _ = self.download(first, first, "1Hour", [reply()])
+        hourly = self.partition("1Hour", first)
+        self.assertEqual(counts["empty"], 1)
+        self.assertEqual(hourly.state_path.name, "2024.coverage.json")
+        self.assertEqual(self.coverage("1Hour", first), {"version": 1, "sha256": None, "days": {first: "empty"}})
+
+    def test_daily_integrity_failures_only_requery_the_affected_date(self):
+        first, last = "2024-01-02", "2024-01-03"
+        bars = {label: raw(f"{label}T14:30:00Z") for label in (first, last)}
+        self.download(first, last, "1Min", [reply({"QQQ": list(bars.values())})])
+        first_file = self.partition("1Min", first).path
+        other_file = self.partition("1Min", last).path
+        other_original = other_file.read_bytes()
+        other_coverage = self.coverage("1Min", last)["days"][last]
+        for problem in ("missing", "corrupted", "checksum mismatch"):
+            with self.subTest(problem=problem):
+                if problem == "missing":
+                    first_file.unlink()
+                elif problem == "corrupted":
+                    first_file.write_bytes(b"bad JSON")
+                else:
+                    first_file.write_bytes(first_file.read_bytes() + b"\n")
+                counts, get = self.download(first, last, "1Min", [reply({"QQQ": [bars[first]]})])
+                get.assert_called_once()
+                self.assertEqual(get.call_args.kwargs["params"]["end"], "2024-01-03T04:59:59.999999+00:00")
+                self.assertEqual(counts["covered"], 1)
+                self.assertEqual(counts["failed"], 0)
+                self.assertEqual(self.coverage("1Min", first)["days"], {
+                    first: {"status": "bars", "sha256": tool.digest(first_file.read_bytes())}, last: other_coverage,
+                })
+                self.assertEqual(other_file.read_bytes(), other_original)
+
+    def test_minute_empty_entry_requires_daily_file_to_be_absent(self):
+        label = "2024-01-02"
+        self.download(label, label, "1Min", [reply()])
+        partition = self.partition("1Min", label)
+        provider_bar = raw(f"{label}T14:30:00Z")
+        _, bar = tool.source_bar(provider_bar, partition.frame)
+        partition.path.write_bytes(tool.encoded([bar]))
+        counts, get = self.download(label, label, "1Min", [reply({"QQQ": [provider_bar]})])
+        get.assert_called_once()
+        self.assertEqual(counts["duplicates"], 1)
+        self.assertEqual(self.coverage("1Min", label)["days"][label], {
+            "status": "bars", "sha256": tool.digest(partition.path.read_bytes()),
+        })
+
+    def test_minute_publication_failure_and_corrupted_index_recovery(self):
+        first, last = "2024-01-02", "2024-01-03"
+        first_bar, last_bar = (raw(f"{label}T14:30:00Z") for label in (first, last))
+        first_part, last_part = (self.partition("1Min", label) for label in (first, last))
+        replace_file = tool.os.replace
+
+        def fail_data(source, target):
+            if target == first_part.path:
+                raise PermissionError("data replacement failed")
+            replace_file(source, target)
+
+        with patch.object(tool.os, "replace", side_effect=fail_data):
+            counts, _ = self.download(first, last, "1Min", [reply({"QQQ": [first_bar, last_bar]})])
+        self.assertEqual(counts["failed"], 1)
+        self.assertFalse(first_part.path.exists())
+        self.assertEqual(set(self.coverage("1Min", first)["days"]), {last})
+        self.assertFalse(list(first_part.path.parent.glob("*.tmp")))
+        last_original = last_part.path.read_bytes()
+        last_part.path.with_suffix(".coverage.json").write_bytes(tool.encoded({
+            "version": 1, "sha256": tool.digest(last_original), "days": {last: "bars"},
+        }))
+        first_part.state_path.write_bytes(b"{invalid")
+        counts, _ = self.download(first, last, "1Min", [reply({"QQQ": [first_bar, last_bar]})])
+        self.assertEqual(counts["covered"], 0)
+        self.assertEqual(counts["duplicates"], 1)
+        self.assertEqual(set(self.coverage("1Min", first)["days"]), {first, last})
+        self.assertEqual(last_part.path.read_bytes(), last_original)
+
+    def test_minute_mixed_refresh_recovers_after_annual_replace_is_interrupted(self):
+        outside, first, last = "2024-01-02", "2024-01-03", "2024-01-04"
+        bars = {label: raw(f"{label}T14:30:00Z") for label in (outside, first, last)}
+        self.download(outside, last, "1Min", [reply({"QQQ": list(bars.values())})])
+        first_part, last_part = (self.partition("1Min", label) for label in (first, last))
+        original = first_part.path.read_bytes()
+        revised = bars[last] | {"c": 11}
+        replace_file = tool.os.replace
+
+        def interrupt_coverage(source, target):
+            if target == first_part.state_path and self.bars("1Min", last)[0]["c"] == 11:
+                raise OSError("interrupted annual replacement")
+            replace_file(source, target)
+
+        with patch.object(tool.os, "replace", side_effect=interrupt_coverage):
+            counts, _ = self.download(first, last, "1Min", [reply({"QQQ": [revised]})], force=True)
+        self.assertEqual(counts["failed"], 2)
+        self.assertEqual(counts["updated"], 1)
+        self.assertEqual(first_part.path.read_bytes(), original)
+        self.assertEqual(self.bars("1Min", last)[0]["c"], 11)
+        self.assertFalse(list(first_part.path.parent.glob("*.tmp")))
+        days = self.coverage("1Min", first)["days"]
+        self.assertNotIn(first, days)
+        self.assertNotEqual(days[last]["sha256"], tool.digest(last_part.path.read_bytes()))
+        counts, get = self.download(outside, last, "1Min", [reply({"QQQ": [bars[first], revised]})])
+        get.assert_called_once()
+        self.assertEqual(get.call_args.kwargs["params"]["start"], "2024-01-03T05:00:00+00:00")
+        self.assertEqual(counts["covered"], 1)
+        self.assertEqual(counts["failed"], 0)
+        self.assertEqual(first_part.path.read_bytes(), original)
+
+    def test_minute_force_http_failure_is_retryable(self):
+        label = "2024-01-02"
+        bar = raw(f"{label}T14:30:00Z")
+        self.download(label, label, "1Min", [reply({"QQQ": [bar]})])
+        counts, _ = self.download(label, label, "1Min", [reply(code=400)], force=True)
+        self.assertEqual(counts["failed"], 1)
+        self.assertEqual(self.bars("1Min", label)[0]["c"], bar["c"])
+        self.assertEqual(self.coverage("1Min", label)["days"], {})
+        counts, get = self.download(label, label, "1Min", [reply({"QQQ": [bar]})])
+        get.assert_called_once()
+        self.assertEqual(counts["duplicates"], 1)
+
+    def test_legacy_coverage_import_validates_daily_files_and_preserves_them(self):
+        first, conflict, empty, stale = "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"
+        bars = {label: raw(f"{label}T14:30:00Z") for label in (first, conflict, stale)}
+        self.download(first, stale, "1Min", [reply({"QQQ": list(bars.values())})])
+        state_path = self.partition("1Min", first).state_path
+        state_path.unlink()
+        market_data = {self.partition("1Min", label).path: self.partition("1Min", label).path.read_bytes()
+                       for label in bars}
+        legacy = {}
+        for label, status in ((first, "bars"), (conflict, "empty"), (empty, "empty"), (stale, "bars")):
+            data_path = self.partition("1Min", label).path
+            checksum = "obsolete" if label == stale else tool.digest(market_data.get(data_path))
+            path = data_path.with_suffix(".coverage.json")
+            legacy[path] = tool.encoded({"version": 1, "sha256": checksum, "days": {label: status}})
+            path.write_bytes(legacy[path])
+
+        counts, get = self.download(first, conflict, "1Min", [reply()])
+        get.assert_called_once()
+        self.assertEqual(counts["covered"], 1)
+        self.assertEqual(counts["failed"], 1)
+        self.assertEqual(set(self.coverage("1Min", first)["days"]), {first, empty})
+        self.assertEqual(market_data, {path: path.read_bytes() for path in market_data})
+        self.assertEqual(legacy, {path: path.read_bytes() for path in legacy})
+
+        counts, get = self.download(conflict, stale, "1Min", [
+            reply({"QQQ": [bars[conflict]]}), reply({"QQQ": [bars[stale]]}),
+        ])
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(counts["covered"], 1)
+        self.assertEqual(counts["duplicates"], 2)
+        annual_original = state_path.read_bytes()
+        counts, get = self.download(first, stale, "1Min")
+        get.assert_not_called()
+        self.assertEqual(counts["covered"], 4)
+        self.assertEqual(state_path.read_bytes(), annual_original)
+
+        # A valid old sidecar cannot make an explicitly unresolved date covered again.
+        counts, _ = self.download(first, first, "1Min", [reply()], force=True)
+        self.assertEqual(counts["failed"], 1)
+        counts, get = self.download(first, first, "1Min", [reply({"QQQ": [bars[first]]})])
+        get.assert_called_once()
+        self.assertEqual(counts["duplicates"], 1)
+        self.assertEqual(legacy, {path: path.read_bytes() for path in legacy})
+
     def test_minute_sessions_dst_sort_deduplicate_and_incremental(self):
         before = raw("2024-03-08T08:59:00Z")
         opened = raw("2024-03-08T09:00:00Z")

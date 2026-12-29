@@ -358,11 +358,13 @@ class Partition:
 
     @property
     def state_path(self):
+        if self.frame.unit == "Min":
+            return self.path.with_name("coverage.json")
         return self.path.with_suffix(".coverage.json")
 
-    def load(self):
-        if self.path.is_symlink() or self.state_path.is_symlink():
-            raise DownloadError("Refusing to update a symlinked data or coverage file.")
+    def load_data(self):
+        if self.path.is_symlink():
+            raise DownloadError("Refusing to update a symlinked data file.")
         try:
             self.data = self.path.read_bytes()
         except FileNotFoundError:
@@ -377,7 +379,23 @@ class Partition:
                     raise DownloadError("Invalid yearly file; restore or move it aside before retrying.") from None
                 self.invalid = True
                 print(f"  Invalid daily file, will retrieve it again: {self.path.name}")
-                return
+
+    def daily_entry(self):
+        return {"status": "bars" if self.existing else "empty", "sha256": digest(self.data)}
+
+    def load(self, minute_coverage=None):
+        if self.frame.unit != "Min" and self.state_path.is_symlink():
+            raise DownloadError("Refusing to update a symlinked coverage file.")
+        self.load_data()
+        if self.invalid:
+            return
+        if self.frame.unit == "Min":
+            index = minute_coverage if minute_coverage is not None else MinuteCoverage.read(self.state_path)
+            label = self.key.isoformat()
+            entry = self.daily_entry()
+            if index is not None and index.days.get(label) == entry:
+                self.coverage[label] = entry["status"]
+            return
         try:
             state = json.loads(self.state_path.read_bytes())
             if (isinstance(state, dict) and state.get("version") == 1
@@ -424,11 +442,77 @@ class Partition:
             action = "created" if self.data is None else "updated"
         stored_days = {stored_day(bar, self.frame, self.key) for bar in bars}
         completed = days - unresolved
-        unresolved_labels = {day.isoformat() for day in unresolved}
-        coverage = {label: status for label, status in self.coverage.items() if label not in unresolved_labels}
-        coverage.update({day.isoformat(): "bars" if day in stored_days else "empty" for day in sorted(completed)})
-        atomic_write(self.state_path, encoded({"version": 1, "sha256": digest(new_data), "days": coverage}))
+        if self.frame.unit == "Min":
+            self.existing, self.data = bars, new_data
+        else:
+            unresolved_labels = {day.isoformat() for day in unresolved}
+            coverage = {label: status for label, status in self.coverage.items() if label not in unresolved_labels}
+            coverage.update({day.isoformat(): "bars" if day in stored_days else "empty" for day in sorted(completed)})
+            atomic_write(self.state_path, encoded({"version": 1, "sha256": digest(new_data), "days": coverage}))
         return action, duplicates, len(completed - stored_days), unresolved
+
+
+@dataclass
+class MinuteCoverage:
+    path: Path
+    days: dict = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path):
+        if path.is_symlink():
+            raise DownloadError("Refusing to update a symlinked coverage file.")
+        try:
+            state = json.loads(path.read_bytes())
+            if (isinstance(state, dict) and type(state.get("version")) is int
+                    and state["version"] == 1 and isinstance(state.get("days"), dict)):
+                return cls(path, state["days"])
+        except FileNotFoundError:
+            return None
+        except (ValueError, UnicodeError):
+            pass
+        print(f"  Invalid coverage for {path.parent.name}/{path.name}; will query requested dates again.")
+        return cls(path)
+
+    @classmethod
+    def open(cls, partition):
+        index = cls.read(partition.state_path)
+        if index is not None:
+            return index
+        # Bootstrap only when the annual index is absent. A missing entry in an
+        # existing index may have been deliberately cleared after a refresh.
+        index = cls(partition.state_path)
+        imported = {}
+        for path in index.path.parent.glob("????-??-??.coverage.json"):
+            label = path.name.removesuffix(".coverage.json")
+            try:
+                day = date.fromisoformat(label)
+                if day.year != partition.key.year or label != day.isoformat() or path.is_symlink():
+                    continue
+                state = json.loads(path.read_bytes())
+                if (not isinstance(state, dict) or type(state.get("version")) is not int
+                        or state["version"] != 1 or "sha256" not in state):
+                    continue
+                days = state.get("days")
+                if not isinstance(days, dict) or set(days) != {label}:
+                    continue
+                daily = Partition(path.with_name(f"{label}.json"), day, partition.frame)
+                daily.load_data()
+                entry = daily.daily_entry()
+                if not daily.invalid and entry == {"status": days[label], "sha256": state["sha256"]}:
+                    imported[label] = entry
+            except (DownloadError, OSError, ValueError, UnicodeError):
+                continue
+        index.update(imported)
+        if imported:
+            print(f"  Imported {len(imported)} legacy coverage entries into {index.path.parent.name}/coverage.json.")
+        return index
+
+    def update(self, entries, remove=()):
+        days = {label: entry for label, entry in self.days.items() if label not in remove}
+        days.update(entries)
+        if days != self.days:
+            atomic_write(self.path, encoded({"version": 1, "days": dict(sorted(days.items()))}))
+            self.days = days
 
 
 def output_partition(root, feed, frame, symbol, day):
@@ -469,7 +553,7 @@ def download_group(client, symbols, pending, frame, feed, counts):
     return results
 
 
-def plan_batch(args, root, start, eligible, counts):
+def plan_batch(args, root, start, eligible, counts, minute_indexes):
     frame = args.timeframe
     assignments = [(day, {day}) for day in sorted(eligible)] if frame.unit == "Min" else [(start, eligible)]
     groups = defaultdict(dict)
@@ -481,7 +565,9 @@ def plan_batch(args, root, start, eligible, counts):
                 continue
             try:
                 partition = output_partition(root, args.feed, frame, symbol, day)
-                partition.load()
+                if frame.unit == "Min" and symbol not in minute_indexes:
+                    minute_indexes[symbol] = MinuteCoverage.open(partition)
+                partition.load(minute_indexes.get(symbol))
             except (DownloadError, OSError) as error:
                 reason = str(error) if isinstance(error, DownloadError) else type(error).__name__
                 print(f"  Failed to read {symbol} partition for {day}: {reason}", file=sys.stderr)
@@ -499,7 +585,18 @@ def plan_batch(args, root, start, eligible, counts):
     return groups
 
 
-def publish_batch(root, symbol, partitions, results, force, counts):
+def publish_batch(root, symbol, partitions, results, force, counts, minute_index=None):
+    updates, failed = {}, set()
+    if minute_index is not None:
+        unresolved_labels = {p.key.isoformat() for p, _ in partitions if p.existing and not results.get(p.key)}
+        # Invalidate prior coverage before other dates in a mixed batch are
+        # written. These retained files will still match their old checksums.
+        try:
+            minute_index.update({}, unresolved_labels)
+        except OSError as error:
+            counts["failed"] += len(partitions)
+            print(f"  Failed to clear unresolved coverage for {symbol}: {type(error).__name__}", file=sys.stderr)
+            return
     for partition, selected in partitions:
         incoming = [bar for day in sorted(selected) for _, bar in results.get(day, {}).values()]
         try:
@@ -508,7 +605,11 @@ def publish_batch(root, symbol, partitions, results, force, counts):
             reason = str(error) if isinstance(error, DownloadError) else type(error).__name__
             counts["failed"] += len(selected)
             print(f"  Failed to publish {symbol}/{partition.path.name}: {reason}", file=sys.stderr)
+            if minute_index is not None:
+                failed.add(partition.key.isoformat())
             continue
+        if minute_index is not None and not unresolved:
+            updates[partition.key.isoformat()] = partition.daily_entry()
         counts["duplicates"] += duplicates
         counts["empty"] += empty
         counts["failed"] += len(unresolved)
@@ -519,6 +620,12 @@ def publish_batch(root, symbol, partitions, results, force, counts):
         if action != "unchanged":
             counts[action] += 1
             print(f"  {action.capitalize()} {partition.path.relative_to(root)}")
+    if minute_index is not None:
+        try:
+            minute_index.update(updates, failed)
+        except OSError as error:
+            counts["failed"] += len(updates)
+            print(f"  Failed to publish annual coverage for {symbol}: {type(error).__name__}", file=sys.stderr)
 
 
 def acquire(args, root, client, now, counts):
@@ -536,6 +643,7 @@ def acquire(args, root, client, now, counts):
     if counts["deferred"]:
         print(f"  Deferred current or future dates from {max(start, today)} ET.")
 
+    minute_indexes = {}
     while start < stop:
         batch_stop = min(stop, date(start.year + 1, 1, 1))
         if frame.unit == "Min":
@@ -548,22 +656,32 @@ def acquire(args, root, client, now, counts):
                 eligible.add(day)
         if len(eligible) != (batch_stop - start).days:
             print(f"  Deferred dates with unfinalized periods in {start} through {batch_stop - DAY} ET.")
-        groups = plan_batch(args, root, start, eligible, counts)
+        groups = plan_batch(args, root, start, eligible, counts, minute_indexes)
         for pending, by_symbol in groups.items():
             symbols = list(by_symbol)
             for offset in range(0, len(symbols), 50):
                 batch = symbols[offset:offset + 50]
                 try:
                     results = download_group(client, batch, pending, frame, args.feed, counts)
-                except AccessError:
-                    counts["failed"] += len(batch) * len(pending)
-                    raise
                 except DownloadError as error:
                     counts["failed"] += len(batch) * len(pending)
+                    if minute_indexes:
+                        labels = {day.isoformat() for day in pending}
+                        for symbol in batch:
+                            try:
+                                minute_indexes[symbol].update({}, labels)
+                            except OSError as state_error:
+                                print(f"  Failed to clear coverage for {symbol}: {type(state_error).__name__}",
+                                      file=sys.stderr)
+                    if isinstance(error, AccessError):
+                        raise
                     print(f"  Acquisition failed for {', '.join(batch)}: {error}", file=sys.stderr)
                     continue
                 for symbol in batch:
-                    publish_batch(root, symbol, by_symbol[symbol], results[symbol], args.force, counts)
+                    publish_batch(root, symbol, by_symbol[symbol], results[symbol], args.force, counts,
+                                  minute_indexes.get(symbol))
+        if batch_stop.year != start.year:
+            minute_indexes.clear()
         start = batch_stop
 
 

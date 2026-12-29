@@ -61,21 +61,33 @@ The path begins with `<DATA_ROOT_DIR>/<ALPACA_DATA_DIR>/<feed>/<timeframe>/<SYMB
 
 ```text
 sip/1min/QQQ/2024/2024-01-02.json
+sip/1min/QQQ/2024/coverage.json
 iex/4hour/QQQ/2024.json
+iex/4hour/QQQ/2024.coverage.json
 sip/1day/QQQ/2024.json
 ```
 
 Each data file is a UTF-8 JSON array in chronological order. Each object has exactly `t` for the timestamp or date, `o`, `h`, `l`, and `c` for numeric prices, and `v` for integer volume. Identical duplicate bars are deduplicated. Conflicting rows and invalid prices, volumes, or timestamps fail the affected update. Empty selections with no existing bars produce coverage metadata only.
 
-Each partition's neighboring `.coverage.json` records dates whose queries completed and the data file's checksum. A `bars` entry means the query completed and the file contains bars for that date. An `empty` entry means the query completed and there are no stored bars for that date. A date without an entry remains eligible for download, even if earlier bars are still present. The downloader reuses existing version 1 files when the checksum and entries agree with the stored data. It rechecks an entry that disagrees with the bars on disk. Dates without a bar label are normal for weekly and monthly selections.
+For every minute-level timeframe, a single version 1 `coverage.json` in each year directory maps ISO dates under `days` to a `status` and a `sha256` checksum. A `bars` entry means the query completed and the matching daily file passes validation and matches its recorded checksum. An `empty` entry has a `null` checksum and requires that the daily file be absent. A missing or inconsistent entry makes only that date eligible for download. A damaged or missing daily file does not invalidate other dates. If a checksum mismatch reveals conflicting but structurally valid bars, incremental acquisition preserves them and reports the conflict. An explicit `--force` can refresh that date.
+
+Hourly and higher timeframes keep one `<year>.coverage.json` alongside `<year>.json`. Its version 1 `days` entries use `bars` and `empty` with a single checksum for the yearly data file. Dates without a bar label are normal for weekly and monthly selections. For either layout, a date without a completed coverage entry remains eligible for acquisition even if earlier bars are still on disk.
 
 An empty response for a date with existing valid bars preserves those bars and leaves that date without a completed coverage entry. The command reports the date as failed and exits with status `1`. A subsequent run can try the date again. This applies to incremental downloads and `--force`, including when other dates in the same request return bars successfully.
 
 `--force` re-queries eligible dates and replaces the bars for each date that returns valid, non-empty results after all pages and validation succeed. Dates outside the refreshed range stay intact. Dates with neither old nor new bars can be recorded as `empty`. For native weekly or monthly bars, these rules apply to the provider's bar date. A non-empty response establishes the replacement set for its date. The downloader cannot tell whether a valid non-empty response omitted individual trades or bars.
 
-Files are written to temporary siblings and atomically replaced before publishing coverage. A lock permits one writer per configured Alpaca data directory. After an interruption or publication error, rerun the same command with `--force` if it was part of the original request. If the data file changed before coverage was published, the checksum causes the dates to be queried again. The next run can ignore stale temporary files. An invalid daily file is retrieved again. An invalid yearly file is preserved because a partial-year request cannot safely recover its other dates. Restore a valid copy or move the invalid file aside before downloading the full range you need.
+The downloader loads each annual minute index once per run and writes completed entries in batches of up to 14 calendar days. It clears coverage for unexpected empty responses before writing other dates in a mixed batch, since retained files still match their prior checksums. It writes data to temporary siblings and atomically replaces the data files before atomically publishing their completed coverage. A lock permits one writer per configured Alpaca data directory.
+
+After an interruption or publication error, rerun the same command with `--force` if it was part of the original request. A changed daily file with an old checksum is re-queried independently. If an annual minute index cannot be parsed, requested dates are rechecked and the index is rebuilt as queries complete. Stale temporary files can be ignored. An invalid daily file is retrieved again. An invalid yearly data file is preserved because a partial-year request cannot safely recover its other dates. Restore a valid copy or move the invalid file aside before downloading the full range you need.
 
 Exit status is `0` when all requested dates are covered or successfully queried, `1` for failed, unavailable, or deferred acquisition, and `2` for CLI or configuration errors. Earlier successfully published partitions remain available after a later failure. Use `--force` to refresh a finalized range if the provider issues historical corrections.
+
+### Legacy minute coverage
+
+On the first run against a minute-level year without `coverage.json`, the downloader checks legacy `YYYY-MM-DD.coverage.json` files in that directory. It imports only entries with the expected date, status, and checksum that agree with the daily file or its absence. Import leaves the existing data and legacy files in place. Invalid entries remain eligible for acquisition. Once an annual index exists, it takes precedence, including over legacy entries for dates now marked unresolved by omission. A corrupt annual index is rebuilt through acquisition instead of falling back to potentially stale legacy state.
+
+After an authorized run has published the annual index, verify that any legacy date you plan to clean up has a completed annual entry matching the daily file or its absence. Back up the old metadata before removing only the `YYYY-MM-DD.coverage.json` files in that minute-level year directory. Keep `coverage.json` and the daily data files. Hourly and higher `<year>.coverage.json` files remain active.
 
 ## Tests
 
