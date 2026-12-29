@@ -1,6 +1,6 @@
 # MarketFetch
 
-**A lightweight, provider-agnostic command-line tool for market data acquisition.**
+**A lightweight, multi-provider collection of command-line tools for market data acquisition.**
 
 MarketFetch is an independent project for retrieving and storing raw financial market data from multiple external providers, such as [Alpaca](https://alpaca.markets/). Its responsibility is deliberately narrow: **fetch data and preserve it for downstream consumers**. MarketFetch runs locally from the command line and exits when the requested acquisition completes. It requires no application server, web application, REST API, container deployment, or continuously running background service.
 
@@ -8,14 +8,14 @@ MarketFetch is an independent project for retrieving and storing raw financial m
 
 ## Goals
 
-- Connect to multiple market data providers through replaceable provider integrations.
+- Provide independent command-line tools or scripts for different data providers and data types.
 - Download historical market data for selected symbols and time ranges.
 - Support incremental retrieval to fetch newly available data without unnecessarily repeating prior downloads.
 - Support reliable acquisition with appropriate handling of provider errors, rate limits, retries, and interruptions.
 - Store retrieved data so other applications can access it without repeatedly calling external providers.
-- Keep provider-specific acquisition logic separate from downstream applications.
+- Keep acquisition logic separate from downstream applications. A shared provider interface or unified CLI is not required.
 
-Downloads are initiated explicitly through the CLI. Repeated downloads can optionally be triggered by external scripts or operating-system schedulers.
+Downloads are initiated explicitly through individual commands or scripts. Each may define its own arguments, configuration, and execution flow according to the provider and data type. Repeated downloads can optionally be triggered by external scripts or operating-system schedulers.
 
 ## Scope
 
@@ -37,10 +37,10 @@ Downloads are initiated explicitly through the CLI. Repeated downloads can optio
     Alpaca  |  Other Providers
                 |
                 v
-       Provider Integrations
+       Independent Downloaders
                 |
                 v
-        MarketFetch CLI    
+        MarketFetch Tools    
        - Historical retrieval
        - Incremental fetching
        - Retry handling        
@@ -57,7 +57,7 @@ MarketFetch is intended to be usable independently of [TradeEvo](https://github.
 
 ## Planned development
 
-- [ ] Define the provider interface and acquisition request model.
+- [ ] Identify required datasets and define the corresponding downloader commands or scripts.
 - [ ] Implement an Alpaca market data integration.
 - [ ] Add historical data download support.
 - [ ] Add configurable raw data persistence.
@@ -72,13 +72,9 @@ The implementation language, supported asset classes, storage formats, and exact
 
 MarketFetch is not yet available for execution. Local setup instructions and CLI usage documentation will be added as the implementation takes shape.
 
-The following is an illustrative command only; the final CLI syntax may differ:
+Different datasets may use different commands or scripts. There is no requirement for a single executable, shared command syntax, or common provider abstraction. Exact commands and arguments will be documented individually as each downloader is implemented.
 
-```bash
-marketfetch download --provider alpaca --symbols SPY,QQQ --timeframe 1m --start 2026-01-01 --end 2026-01-31 --output ./data
-```
-
-The tool is intended to run on demand from a terminal or script, retrieve the requested data, save it locally or to a configured storage path, and exit with an appropriate status code.
+Each downloader is intended to run on demand from a terminal or script, retrieve the requested data, save it locally or to a configured storage path, and exit with an appropriate status code.
 
 ## Data provider credentials
 
