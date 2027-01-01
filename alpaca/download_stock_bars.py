@@ -61,7 +61,10 @@ def load_config(repo_root=REPO_ROOT):
         raise DownloadError("A Windows drive or share requires a Windows host.")
     if os.name == "nt" and PureWindowsPath(root_value).anchor and not PureWindowsPath(root_value).is_absolute():
         raise DownloadError("DATA_ROOT_DIR must be absolute or relative to the repository.")
-    root = (repo_root / root_value).resolve()
+    try:
+        root = (repo_root / Path(root_value).expanduser()).resolve()
+    except RuntimeError as error:
+        raise DownloadError("Cannot resolve DATA_ROOT_DIR home directory.") from error
     subdir = PureWindowsPath(values["ALPACA_DATA_DIR"])
     if subdir.anchor or not subdir.parts or any(not safe_component(part) for part in subdir.parts):
         raise DownloadError("ALPACA_DATA_DIR must be a safe relative subdirectory of DATA_ROOT_DIR.")

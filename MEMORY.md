@@ -24,5 +24,4 @@ The first standalone historical market data downloader has completed a verified 
 
 ## Latest Session Handoff
 
-- Consolidated 2,190 legacy coverage files into six verified annual files and removed the obsolete sidecars. All 1,506 market data paths and checksums matched before and after migration.
-- All 34 automated tests and the temporary migration fixtures passed. The production migration made no external API requests.
+- Added home directory expansion for DATA_ROOT_DIR and regression coverage. 34 tests passed and one Windows-only test was skipped.

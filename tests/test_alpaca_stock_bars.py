@@ -54,6 +54,10 @@ class ConfigurationTests(unittest.TestCase):
         self.assertNotIn("test-secret", repr(config))
         self.assertEqual(tool.load_config.__defaults__, (SCRIPT.parents[1],))
 
+    def test_home_data_root(self):
+        self.settings("~/RawData/MarketFetch/")
+        self.assertEqual(tool.load_config(self.root).root, (Path.home() / "RawData/MarketFetch/alpaca").resolve())
+
     @unittest.skipUnless(os.name == "nt", "Windows filesystem required")
     def test_windows_drive_letters_and_forward_slashes(self):
         self.settings((self.root / "share").as_posix(), "provider/alpaca")

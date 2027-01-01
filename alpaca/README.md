@@ -21,7 +21,7 @@ DATA_ROOT_DIR=./data
 ALPACA_DATA_DIR=alpaca
 ```
 
-Relative `DATA_ROOT_DIR` values are resolved against the repository root. On Windows, drive-letter paths with forward slashes also work. `ALPACA_DATA_DIR` is a relative subdirectory under that data root, so this example writes under `<repository>/data/alpaca`. The command creates directories as needed. The configured drive or share must be visible and writable from the process that runs the command.
+A leading `~/` in `DATA_ROOT_DIR` expands to your home directory. Other relative `DATA_ROOT_DIR` values are resolved against the repository root. On Windows, drive-letter paths with forward slashes also work. `ALPACA_DATA_DIR` is a relative subdirectory under that data root, so this example writes under `<repository>/data/alpaca`. The command creates directories as needed. The configured drive or share must be visible and writable from the process that runs the command.
 
 ## Usage
 
